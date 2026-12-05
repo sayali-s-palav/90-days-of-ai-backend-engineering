@@ -1,0 +1,79 @@
+
+Top Interview Questions Based on This Exact Code
+
+If you show or describe this code in an interview, expect these four follow-up questions:
+
+Q1: "In production, JsonOutputParser can still fail if the LLM hallucinates bad JSON or misses a field. How do you make structured extraction 100% reliable?"
+
+• What to answer: Move away from basic prompt-based JSON parsing to Pydantic schemas paired with .with_structured_output(YourPydanticClass) (which uses native model Function Calling / Tool Calling under the hood). If validation still fails, wrap the chain in a retry parser or fallback loop that sends the Pydantic validation error back to the LLM to self-correct.
+
+Q2: "Why did you set temperature=0, and does temperature=0 guarantee the exact same output every single time?"
+
+• What to answer: You set it to 0 so the model acts deterministically for data extraction rather than getting creative. Senior-level bonus point: Mention that due to GPU floating-point math and Mixture-of-Experts (MoE) routing in modern cloud LLMs, temperature=0 is near-deterministic, not 100% mathematically guaranteed—which is why strict schema validation is still mandatory.
+
+Q3: "How would you process 10,000 customer reviews like this without hitting API rate limits or making the user wait?"
+
+• What to answer: Instead of calling .invoke() inside a slow for loop, use LangChain’s .abatch() (asynchronous batching) with max_concurrency set to respect rate limits, or push the 10,000 reviews into a RabbitMQ/Celery background queue so worker nodes process them asynchronously.
+
+Q4: "When do you use simple Prompt Extraction (like your code) versus RAG (Retrieval-Augmented Generation)?"
+
+• What to answer: Use direct prompt extraction when the entire context fits cleanly inside the model's context window (like a single customer review). Use RAG when you have thousands of documents (like a 500-page company policy manual) that are too big or expensive to pass in a single prompt, so you must retrieve only the top 3–5 relevant chunks first.
+
+########################################################################################
+Langchain Memory Ques :  - Code from file : langchain_memory.py
+
+*. Why memory is needed ? 
+Answer : 
+LLMs are completely stateless—they have zero memory of previous messages unless you explicitly send the entire conversation history back to the API on every single turn.
+
+1. What is the key difference between ConversationBufferWindowMemory and ConversationTokenBufferMemory when deciding what old context to drop?
+Answer :
+ Comparison: Window vs. Token Buffer
+
+ConversationBufferWindowMemory drops context based on message/turn count (k), while ConversationTokenBufferMemory drops context based on total token count (max_token_limit).
+• Why it matters: If a user pastes a massive block of text or code in one turn, a message-based window (k=5) could still blow past your model's context window or token budget. A token-based buffer automatically trims older messages to stay strictly within your token ceiling.
+
+2. Trade-offs: Why does ConversationSummaryMemory incur extra latency and cost compared to ConversationBufferMemory, even when prompts stay shorter?
+Answer :
+It makes an extra background LLM call after every turn to update the running summary.
+• Why it matters: Even though the prompt sent to your main model stays short, the system has to run a separate summarization prompt behind the scenes to condense the new message into the existing summary. This adds both API token cost and extra round-trip latency on each interaction.
+
+3. Failure Modes: Suppose a user states a critical constraint on turn 1 of a 20-turn support chat and you use ConversationBufferWindowMemory with k=3. What happens, and how might you mitigate it?
+Answer :
+After turn 4, the turn-1 constraint falls out of the k=3 sliding window and the bot forgets it completely.
+• How to mitigate it:
+	• Pin system instructions: Put permanent constraints in the SystemMessage rather than relying on chat history.
+	• Use a hybrid memory: Switch to ConversationSummaryBufferMemory (which summarizes older turns instead of deleting them) or ConversationEntityMemory (which extracts and stores key facts/entities separately).
+
+
+4. Selection: Which of these four memory types would you pick for:
+	• A short, 4-turn Q&A session where exact phrasing matters?
+	• A long troubleshooting session where budget is tight and high-level progress matters more than word-for-word history?
+Answer : 
+• Short, 4-turn Q&A where exact phrasing matters: ConversationBufferMemory. Four turns use very few tokens, so you get 100% verbatim accuracy with zero extra summarization overhead.
+• Long troubleshooting session on a tight budget: ConversationSummaryMemory (or ConversationSummaryBufferMemory). It keeps track of what steps have already been tried across dozens of turns without sending an ever-growing transcript on every call.
+
+
+5. Modern LangChain: How are conversational histories typically managed in modern LangChain (v0.3+) compared to these classic memory classes?
+Answer : 
+Legacy Conversation*Memory classes are deprecated in favor of RunnableWithMessageHistory and LangGraph persistence (MemorySaver / checkpointers).
+• Why it changed: Classic memory classes stored state inside single-chain Python objects, which didn't scale well for multi-user web apps or complex branching workflows. Modern LangChain separates state storage (backed by databases like Redis or Postgres via session_id or thread_id) and uses utilities like trim_messages to explicitly control token windows before calling the model.
+
+
+Q1: "Look at store = {} using InMemoryChatMessageHistory. Why will this break in a real production deployment?"
+
+• What to answer: Two reasons:
+	1. Data Loss: Storing chat history in Python RAM means if your FastAPI server restarts or deploys a new version, every user loses their entire conversation history.
+	2. Horizontal Scaling Failure: If you run 3 server instances behind a Load Balancer, Request 1 might hit Server A (which stores Alex's name in RAM), while Request 2 hits Server B (which has an empty store = {} and forgets Alex).
+
+	• The Fix: Replace InMemoryChatMessageHistory with a shared external store like Redis (RedisChatMessageHistory) or PostgreSQL.
+
+
+Q2: "What happens if we trim old messages using max_tokens=500, and Alex told the bot his name or an important constraint in message #1?"
+
+• What to answer: With a strict sliding window (strategy="last"), message #1 gets permanently dropped once the conversation exceeds 500 tokens, so the bot forgets Alex's name.
+	• The Fix: Mention Conversation Summary Memory (using a cheap, fast background LLM call to periodically summarize older messages into a 3-sentence paragraph instead of deleting them) or Entity Extraction (saving key facts like name: Alex into a user profile database).
+
+Q3: "How does token_counter work, and why not just slice the Python list like history[-10:]?"
+
+• What to answer: Slicing the last 10 messages (history[-10:]) is risky because one message might contain a pasted 10,000-word article, blowing past the model's token limit. Counting actual tokens (using the model's tokenizer) guarantees you stay strictly under your latency and cost budgets.
